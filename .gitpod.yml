@@ -1,0 +1,22 @@
+{
+  "tasks": [
+    {
+      "init": "dotnet restore && dotnet build"
+    },
+    {
+      "command": "dotnet run --project IDTR.Demo/IDTR.Demo.csproj",
+      "name": "Run Blazor App"
+    }
+  ],
+  "ports": [
+    {
+      "port": 5160,
+      "onOpen": "open-preview"
+    }
+  ],
+  "vscode": {
+    "extensions": [
+      "ms-dotnettools.csharp"
+    ]
+  }
+}
