@@ -1,0 +1,15 @@
+.git
+.gitignore
+.dockerignore
+*.md
+.vs
+.vscode
+node_modules
+.dotnet-home
+bin
+obj
+*.db
+*.db-shm
+*.db-wal
+.idea
+.DS_Store
