@@ -1,0 +1,13 @@
+.dotnet-cli/
+.vs/
+.idea/
+**/bin/
+**/obj/
+*.user
+*.suo
+*.db
+*.db-shm
+*.db-wal
+logs/
+tools/cloudflared.exe
+tools/pinggy_known_hosts

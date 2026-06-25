@@ -1,0 +1,459 @@
+﻿@page "/"
+
+@implements IAsyncDisposable
+@inject MaterialService MaterialService
+@inject ISnackbar Snackbar
+@inject CollaborationService Collaboration
+@inject RoomAccessService RoomAccess
+@inject UserSession UserSession
+@inject IJSRuntime JS
+
+<PageTitle>Сировина — IDTR Demo</PageTitle>
+
+@if (!_interactiveReady)
+{
+    <MudContainer MaxWidth="MaxWidth.Small" Class="join-container">
+        <MudPaper Elevation="4" Class="pa-8">
+            <MudStack AlignItems="AlignItems.Center" Spacing="3">
+                <MudProgressCircular Color="Color.Primary" Indeterminate="true" Size="Size.Large" />
+                <MudText Typo="Typo.h5">Підключення до realtime-сервера…</MudText>
+                <MudText Align="Align.Center" Color="Color.Secondary">
+                    Якщо цей екран не зникне за 10 секунд, оновіть сторінку.
+                    Тунель або мобільна мережа не пропускає SignalR.
+                </MudText>
+            </MudStack>
+        </MudPaper>
+    </MudContainer>
+}
+else if (!UserSession.IsJoined)
+{
+    <MudContainer MaxWidth="MaxWidth.Small" Class="join-container">
+        <MudPaper Elevation="6" Class="pa-8">
+            <MudStack Spacing="3">
+                <MudIcon Icon="@Icons.Material.Filled.Groups" Color="Color.Primary" Size="Size.Large" />
+                <MudText Typo="Typo.h4">Увійти до спільної кімнати</MudText>
+                <MudText Color="Color.Secondary">
+                    Учасники бачитимуть ваше ім'я, курсор і текст, який ви вводите у форму.
+                </MudText>
+                <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Icon="@Icons.Material.Filled.Videocam">
+                    Для входу потрібно дозволити камеру. Відео не показується,
+                    не записується й не надсилається на сервер — потік залишається на пристрої.
+                </MudAlert>
+                @if (!RoomAccess.IsConfigured)
+                {
+                    <MudAlert Severity="Severity.Error">
+                        Код кімнати не налаштовано. Запустіть застосунок зі змінною
+                        <code>Collaboration__AccessCode</code>.
+                    </MudAlert>
+                }
+                <MudTextField Label="Ваше ім'я" @bind-Value="_joinName" Immediate="true" Variant="Variant.Outlined" MaxLength="30" />
+                <MudTextField Label="Код кімнати" @bind-Value="_accessCode" Immediate="true" InputType="InputType.Password" Variant="Variant.Outlined" />
+                @if (!string.IsNullOrWhiteSpace(_cameraError))
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true">@_cameraError</MudAlert>
+                }
+                <MudButton id="join-camera-button" Variant="Variant.Filled" Color="Color.Primary" Size="Size.Large"
+                           StartIcon="@Icons.Material.Filled.Videocam"
+                           Disabled="@(!RoomAccess.IsConfigured || _requestingCamera)" OnClick="JoinAsync">
+                    @(_requestingCamera ? "Очікування дозволу…" : "Увімкнути камеру й увійти")
+                </MudButton>
+            </MudStack>
+        </MudPaper>
+    </MudContainer>
+}
+else
+{
+<MudPaper Elevation="1" Class="pa-4 mb-6 collaboration-panel">
+    <MudStack Spacing="2">
+        <MudStack Row="true" AlignItems="AlignItems.Center">
+            <MudIcon Icon="@Icons.Material.Filled.Wifi" Color="Color.Success" />
+            <MudText Typo="Typo.h6">У кімнаті: @_participants.Count</MudText>
+            <MudSpacer />
+            <MudText Typo="Typo.caption">Ви — <strong>@UserSession.Name</strong></MudText>
+        </MudStack>
+        <MudStack Row="true" Class="participant-list">
+            @foreach (var participant in _participants)
+            {
+                <MudChip T="string" Variant="Variant.Outlined"
+                         Style="@($"border-color:{participant.Color};color:{participant.Color}")"
+                         Icon="@(participant.CameraEnabled ? Icons.Material.Filled.Videocam : Icons.Material.Filled.VideocamOff)">
+                    @participant.Name @(participant.SessionId == UserSession.Id ? "(ви)" : "")
+                </MudChip>
+            }
+        </MudStack>
+        @foreach (var participant in OtherDrafts)
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+                <strong style="color:@participant.Color">@participant.Name</strong> зараз вводить:
+                код <strong>@Display(participant.Draft.Code)</strong>,
+                назва <strong>@Display(participant.Draft.Name)</strong>,
+                група <strong>@Display(participant.Draft.Group)</strong>,
+                залишок <strong>@participant.Draft.Stock.ToString("0.##") @participant.Draft.Unit</strong>,
+                постачальник <strong>@Display(participant.Draft.Supplier)</strong>.
+            </MudAlert>
+        }
+    </MudStack>
+</MudPaper>
+
+<MudText Typo="Typo.h3">Довідник сировини</MudText>
+<MudText Typo="Typo.body1" Color="Color.Secondary" Class="mb-6">
+    CRUD-приклад: Blazor-компонент → сервіс → EF Core → SQLite.
+</MudText>
+
+<MudGrid Spacing="4">
+    <MudItem xs="12" lg="4">
+        <MudPaper Elevation="2" Class="pa-6 sticky-form">
+            <MudText Typo="Typo.h5" Class="mb-4">@(_editing.Id == 0 ? "Нова сировина" : "Редагування")</MudText>
+            <MudForm @ref="_form" Model="_editing" @bind-IsValid="_isValid">
+                <MudStack Spacing="3">
+                    <MudTextField Label="Код" @bind-Value="_editing.Code" @bind-Value:after="PublishDraft" For="@(() => _editing.Code)" Immediate="true" Required="true" Variant="Variant.Outlined" />
+                    <MudTextField Label="Назва" @bind-Value="_editing.Name" @bind-Value:after="PublishDraft" For="@(() => _editing.Name)" Immediate="true" Required="true" Variant="Variant.Outlined" />
+                    <MudSelect T="string" Label="Група" @bind-Value="_editing.Group" @bind-Value:after="PublishDraft" For="@(() => _editing.Group)" Variant="Variant.Outlined">
+                        <MudSelectItem T="string" Value="@("Метал")">Метал</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("Полімер")">Полімер</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("Скло")">Скло</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("Інше")">Інше</MudSelectItem>
+                    </MudSelect>
+                    <MudTextField Label="Одиниця виміру" @bind-Value="_editing.Unit" @bind-Value:after="PublishDraft" For="@(() => _editing.Unit)" Immediate="true" Variant="Variant.Outlined" />
+                    <MudNumericField T="decimal" Label="Залишок" @bind-Value="_editing.Stock" @bind-Value:after="PublishDraft" For="@(() => _editing.Stock)" Immediate="true" Min="0" Variant="Variant.Outlined" />
+                    <MudTextField Label="Постачальник" @bind-Value="_editing.Supplier" @bind-Value:after="PublishDraft" For="@(() => _editing.Supplier)" Immediate="true" Variant="Variant.Outlined" />
+                    <MudStack Row="true" Justify="Justify.FlexEnd">
+                        @if (_editing.Id != 0)
+                        {
+                            <MudButton Variant="Variant.Text" OnClick="ResetFormAsync">Скасувати</MudButton>
+                        }
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save" OnClick="SaveAsync">Зберегти</MudButton>
+                    </MudStack>
+                </MudStack>
+            </MudForm>
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" lg="8">
+        <MudPaper Elevation="2" Class="pa-6">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4 search-toolbar">
+                <MudText Typo="Typo.h5">Записи</MudText>
+                <MudSpacer />
+                <MudTextField @bind-Value="_search" Placeholder="Пошук за кодом, назвою або групою" Adornment="Adornment.Start"
+                              AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Clearable="true" Variant="Variant.Outlined" />
+            </MudStack>
+            <MudTable T="Material" Items="FilteredMaterials" Hover="true" Striped="true" Loading="_loading" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>Код</MudTh><MudTh>Назва</MudTh><MudTh>Група</MudTh><MudTh>Залишок</MudTh><MudTh>Постачальник</MudTh><MudTh></MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="Код"><strong>@context.Code</strong></MudTd>
+                    <MudTd DataLabel="Назва">@context.Name</MudTd>
+                    <MudTd DataLabel="Група"><MudChip T="string" Size="Size.Small">@context.Group</MudChip></MudTd>
+                    <MudTd DataLabel="Залишок">@context.Stock.ToString("0.##") @context.Unit</MudTd>
+                    <MudTd DataLabel="Постачальник">@context.Supplier</MudTd>
+                    <MudTd DataLabel="Дії">
+                        <MudIconButton Icon="@Icons.Material.Filled.Edit" Color="Color.Primary" Size="Size.Small" OnClick="@(() => Edit(context))" />
+                        <MudIconButton Icon="@Icons.Material.Filled.Delete" Color="Color.Error" Size="Size.Small" OnClick="@(() => DeleteAsync(context.Id))" />
+                    </MudTd>
+                </RowTemplate>
+                <NoRecordsContent><MudText Class="pa-4">Записів не знайдено.</MudText></NoRecordsContent>
+                <PagerContent><MudTablePager PageSizeOptions="@(new[] { 5, 10, 20 })" /></PagerContent>
+            </MudTable>
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+@foreach (var participant in RemoteCursors)
+{
+    <div class="remote-cursor" style="@CursorStyle(participant)">
+        <span class="remote-cursor-arrow"></span>
+        <span class="remote-cursor-label">@participant.Name · @participant.Cursor!.Location</span>
+    </div>
+}
+}
+
+@code {
+    private MudForm? _form;
+    private readonly List<Material> _materials = [];
+    private Material _editing = NewMaterial();
+    private string _search = string.Empty;
+    private bool _isValid;
+    private bool _loading = true;
+    private bool _interactiveReady;
+    private string _joinName = string.Empty;
+    private string _accessCode = string.Empty;
+    private IReadOnlyList<ParticipantSnapshot> _participants = [];
+    private IJSObjectReference? _collaborationModule;
+    private IJSObjectReference? _cameraModule;
+    private DotNetObjectReference<Home>? _dotNetReference;
+    private bool _requestingCamera;
+    private string? _cameraError;
+
+    private IEnumerable<ParticipantSnapshot> OtherDrafts => _participants.Where(participant =>
+        participant.SessionId != UserSession.Id && participant.Draft.HasContent);
+
+    private IEnumerable<ParticipantSnapshot> RemoteCursors => _participants.Where(participant =>
+        participant.SessionId != UserSession.Id && participant.Cursor is not null);
+
+    private IEnumerable<Material> FilteredMaterials => string.IsNullOrWhiteSpace(_search)
+        ? _materials
+        : _materials.Where(item => item.Code.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || item.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || item.Group.Contains(_search, StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && !_interactiveReady)
+        {
+            _interactiveReady = true;
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        if (!UserSession.IsJoined)
+        {
+            _cameraModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./camera.js");
+            await _cameraModule.InvokeVoidAsync("prepare", "join-camera-button");
+            return;
+        }
+
+        if (!UserSession.IsJoined || _collaborationModule is not null)
+            return;
+
+        _collaborationModule = await JS.InvokeAsync<IJSObjectReference>("import", "./collaboration.js");
+        _dotNetReference ??= DotNetObjectReference.Create(this);
+        await _collaborationModule.InvokeVoidAsync("start", _dotNetReference);
+    }
+
+    private async Task JoinAsync()
+    {
+        _cameraError = null;
+        var name = _joinName.Trim();
+        if (name.Length is < 2 or > 30)
+        {
+            await StopCameraAsync();
+            Snackbar.Add("Вкажіть ім'я від 2 до 30 символів.", Severity.Warning);
+            return;
+        }
+
+        if (!RoomAccess.IsValid(_accessCode))
+        {
+            await StopCameraAsync();
+            Snackbar.Add("Неправильний код кімнати.", Severity.Error);
+            return;
+        }
+
+        _requestingCamera = true;
+        try
+        {
+            _cameraModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./camera.js");
+            _dotNetReference ??= DotNetObjectReference.Create(this);
+            var cameraResult = await _cameraModule.InvokeAsync<CameraStartResult>("getStartResult", _dotNetReference);
+            if (!cameraResult.Success)
+            {
+                _cameraError = cameraResult.Error;
+                Snackbar.Add(cameraResult.Error ?? "Не вдалося ввімкнути камеру.", Severity.Error);
+                return;
+            }
+
+            var result = Collaboration.TryJoin(UserSession.Id, name, cameraEnabled: true);
+            if (!result.Success)
+            {
+                await _cameraModule.InvokeVoidAsync("stop");
+                Snackbar.Add(result.Error!, Severity.Warning);
+                return;
+            }
+
+            UserSession.Join(name, result.Color);
+            Collaboration.Changed += OnCollaborationChanged;
+            _participants = Collaboration.GetParticipants();
+            _accessCode = string.Empty;
+            await LoadAsync();
+        }
+        finally
+        {
+            _requestingCamera = false;
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _materials.Clear();
+        _materials.AddRange(await MaterialService.GetAllAsync());
+        _loading = false;
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_form is null) return;
+        await _form.ValidateAsync();
+        if (!_isValid)
+        {
+            Snackbar.Add("Перевірте обов'язкові поля.", Severity.Warning);
+            return;
+        }
+
+        var isNew = _editing.Id == 0;
+        try
+        {
+            await MaterialService.SaveAsync(_editing);
+            Snackbar.Add(isNew ? "Сировину додано." : "Зміни збережено.", Severity.Success);
+            await ResetFormAsync();
+            await LoadAsync();
+            Collaboration.NotifyMaterialsChanged(UserSession.Id);
+        }
+        catch (DbUpdateException)
+        {
+            Snackbar.Add("Не вдалося зберегти. Перевірте, чи код не дублюється.", Severity.Error);
+        }
+    }
+
+    private void Edit(Material item)
+    {
+        _editing = new Material
+        {
+            Id = item.Id, Code = item.Code, Name = item.Name, Group = item.Group,
+            Unit = item.Unit, Stock = item.Stock, Supplier = item.Supplier, CreatedAtUtc = item.CreatedAtUtc
+        };
+        PublishDraft();
+    }
+
+    private async Task DeleteAsync(int id)
+    {
+        await MaterialService.DeleteAsync(id);
+        if (_editing.Id == id) await ResetFormAsync();
+        Snackbar.Add("Запис видалено.", Severity.Info);
+        await LoadAsync();
+        Collaboration.NotifyMaterialsChanged(UserSession.Id);
+    }
+
+    private async Task ResetFormAsync()
+    {
+        if (_form is not null)
+            await _form.ResetAsync();
+
+        _editing = NewMaterial();
+        PublishDraft();
+    }
+
+    private static Material NewMaterial() => new() { Group = "Метал", Unit = "кг" };
+
+    private void PublishDraft()
+    {
+        if (!UserSession.IsJoined)
+            return;
+
+        Collaboration.UpdateDraft(UserSession.Id, new DraftSnapshot(
+            _editing.Code,
+            _editing.Name,
+            _editing.Group,
+            _editing.Unit,
+            _editing.Stock,
+            _editing.Supplier,
+            _editing.Id != 0));
+    }
+
+    private async Task StopCameraAsync()
+    {
+        if (_cameraModule is not null)
+            await _cameraModule.InvokeVoidAsync("stop");
+    }
+
+    [JSInvokable]
+    public Task ReceiveCursor(double x, double y, string location)
+    {
+        if (UserSession.IsJoined)
+            Collaboration.UpdateCursor(UserSession.Id, new CursorSnapshot(x, y, location));
+
+        return Task.CompletedTask;
+    }
+
+    [JSInvokable]
+    public async Task CameraStopped()
+    {
+        if (!UserSession.IsJoined)
+            return;
+
+        Collaboration.UpdateCamera(UserSession.Id, false);
+        Collaboration.Changed -= OnCollaborationChanged;
+        Collaboration.Leave(UserSession.Id);
+        UserSession.Leave();
+        _participants = [];
+        _cameraError = "Камеру вимкнено. Щоб повернутися до кімнати, увімкніть її знову.";
+
+        if (_collaborationModule is not null)
+        {
+            try
+            {
+                await _collaborationModule.InvokeVoidAsync("stop");
+                await _collaborationModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // Browser connection is already closed.
+            }
+            finally
+            {
+                _collaborationModule = null;
+            }
+        }
+
+        await InvokeAsync(() =>
+        {
+            Snackbar.Add("Камеру вимкнено — ви вийшли з кімнати.", Severity.Warning);
+            StateHasChanged();
+        });
+    }
+
+    private void OnCollaborationChanged(CollaborationEvent collaborationEvent)
+    {
+        _ = InvokeAsync(async () =>
+        {
+            _participants = Collaboration.GetParticipants();
+            if (collaborationEvent.Kind == CollaborationEventKind.Materials &&
+                collaborationEvent.SourceSessionId != UserSession.Id)
+            {
+                await LoadAsync();
+            }
+
+            StateHasChanged();
+        });
+    }
+
+    private static string Display(string value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
+
+    private static string CursorStyle(ParticipantSnapshot participant) =>
+        FormattableString.Invariant(
+            $"left:{participant.Cursor!.X * 100:F2}vw;top:{participant.Cursor.Y * 100:F2}vh;--cursor-color:{participant.Color}");
+
+    public async ValueTask DisposeAsync()
+    {
+        Collaboration.Changed -= OnCollaborationChanged;
+        Collaboration.Leave(UserSession.Id);
+
+        if (_collaborationModule is not null)
+        {
+            try
+            {
+                await _collaborationModule.InvokeVoidAsync("stop");
+                await _collaborationModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // Browser connection is already closed.
+            }
+        }
+
+        if (_cameraModule is not null)
+        {
+            try
+            {
+                await _cameraModule.InvokeVoidAsync("dispose");
+                await _cameraModule.DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+                // Browser connection is already closed.
+            }
+        }
+
+        _dotNetReference?.Dispose();
+    }
+}
