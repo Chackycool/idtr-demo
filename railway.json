@@ -1,0 +1,20 @@
+{
+  "name": "IDTR Blazor Demo",
+  "description": "Blazor Server collaboration app",
+  "services": [
+    {
+      "name": "IDTR-Demo",
+      "image": {
+        "build": {
+          "context": ".",
+          "dockerfile": "Dockerfile"
+        }
+      },
+      "environment": {
+        "ASPNETCORE_ENVIRONMENT": "Production",
+        "Collaboration__AccessCode": "demo-room-code"
+      },
+      "port": 8080
+    }
+  ]
+}
